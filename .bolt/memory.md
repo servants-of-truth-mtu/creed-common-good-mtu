@@ -19,15 +19,15 @@
 
 ## Decisions, constraints & rationale
 
-- Storage on Supabase so requests persist and are shared by all visitors; client library installed; visitors may read/post/respond but not alter or delete others' requests (RLS-style rules).
-- Business rules (entry phrase, word filter, one-active-request, response/confirm flow) enforced in app code as gatekeeper.
-- Legal/protection files added: `LICENSE.md` (AGPL-3.0-based common-good license with covenant: no selling, ads, monetization, or appropriation; anonymous servants; immutable Statement of Faith) and `NOTICE.md` (short notice that must be preserved in copies/derivatives). Aligned with existing non-commercial MTÜ covenant in code.
-- Type-import fixes were needed for build; build verified clean.
+- **Fully autonomous app (latest):** request storage moved from Supabase to browser localStorage; external DB server removed entirely (client file deleted). App works offline, entirely on-device; bundle is lighter. Build verified clean.
+- Consequence of local storage: requests are visible only on the device/browser where they were created — no shared online board. User was informed; reverting to Supabase remains possible.
+- Business rules (entry phrase, word filter, one-active-request, response/confirm flow) still enforced in app code as gatekeeper.
+- Legal/protection files present: `LICENSE.md` (AGPL-3.0-based common-good license with covenant: no selling, ads, monetization, or appropriation; anonymous servants; immutable Statement of Faith) and `NOTICE.md` (must be preserved in copies/derivatives).
+- Previously Supabase was used with RLS-style rules (visitors read/post/respond but not alter/delete others' requests); relevant if shared board is restored.
 
 ## Open questions & assumptions
 
 - Entry phrase requirement retained; stored in app code / prompt rules, never in memory.
-- Assumes Supabase environment/config is present.
-- Flow not yet click-tested in preview: posting, reloading, persistence should be verified.
-- Exact DB table schema/column names not recorded.
+- Did the user accept losing cross-device sharing, or will a shared backend be requested later?
+- Flow not yet click-tested in preview: posting, persistence after reload, filter, and response/confirm cycle should be verified with localStorage.
 - Whether h3 subheadings should also be dark blue is unresolved (user hasn't confirmed).

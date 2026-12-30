@@ -1,4 +1,3 @@
-import { supabase } from './supabaseClient';
 import { DobroEconomyEngine, EQUAL_DOBRO_MEASURE } from './nonProfitCovenant';
 
 export type HelpCategory = 'PRAYER' | 'PRACTICAL_DEED' | 'COUNSEL';
@@ -15,17 +14,7 @@ export interface HelpRequest {
   readonly createdAt: string;
 }
 
-interface HelpRequestRow {
-  id: string;
-  author_id: string;
-  category: string;
-  title: string;
-  description: string;
-  city_or_parish: string | null;
-  status: string;
-  helper_id: string | null;
-  created_at: string;
-}
+const STORAGE_KEY = 'mutual_aid_requests_v1';
 
 const CATEGORIES: HelpCategory[] = ['PRAYER', 'PRACTICAL_DEED', 'COUNSEL'];
 
@@ -40,22 +29,28 @@ const FORBIDDEN_COMMERCIAL_PATTERNS = [
   'кредит',
 ];
 
-function rowToRequest(row: HelpRequestRow): HelpRequest {
-  return {
-    id: row.id,
-    authorId: row.author_id,
-    category: (CATEGORIES as string[]).includes(row.category)
-      ? (row.category as HelpCategory)
-      : 'PRAYER',
-    title: row.title,
-    description: row.description,
-    cityOrParish: row.city_or_parish ?? undefined,
-    status: (['OPEN', 'IN_PROGRESS', 'FULFILLED'] as string[]).includes(row.status)
-      ? (row.status as HelpRequest['status'])
-      : 'OPEN',
-    helperId: row.helper_id ?? undefined,
-    createdAt: row.created_at,
-  };
+function loadAll(): HelpRequest[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r: any) =>
+        r &&
+        typeof r.id === 'string' &&
+        typeof r.authorId === 'string' &&
+        (CATEGORIES as string[]).includes(r.category) &&
+        typeof r.title === 'string' &&
+        typeof r.description === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveAll(requests: readonly HelpRequest[]): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(requests));
 }
 
 function validatePureIntent(title: string, description: string): void {
@@ -85,121 +80,83 @@ export class MutualAidService {
   }): Promise<HelpRequest> {
     validatePureIntent(params.title, params.description);
 
-    const open = await this.listOpenRequests();
-    const mine = open.filter((req) => req.authorId === params.authorId);
+    const all = loadAll();
+    const mine = all.filter(
+      (req) =>
+        req.authorId === params.authorId &&
+        (req.status === 'OPEN' || req.status === 'IN_PROGRESS')
+    );
     if (mine.length >= EQUAL_DOBRO_MEASURE) {
       throw new Error(
         'У вас уже есть активная просьба о помощи. Завершите её, чтобы открыть новую (принцип равной меры).'
       );
     }
 
-    const { data, error } = await supabase
-      .from('help_requests')
-      .insert({
-        author_id: params.authorId,
-        category: params.category,
-        title: params.title.trim(),
-        description: params.description.trim(),
-        city_or_parish: params.cityOrParish?.trim() || null,
-        status: 'OPEN',
-      })
-      .select()
-      .maybeSingle();
+    const newRequest: HelpRequest = {
+      id: `REQ-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      authorId: params.authorId,
+      category: params.category,
+      title: params.title.trim(),
+      description: params.description.trim(),
+      cityOrParish: params.cityOrParish?.trim() || undefined,
+      status: 'OPEN',
+      createdAt: new Date().toISOString(),
+    };
 
-    if (error) throw new Error(error.message);
-    if (!data) throw new Error('Не удалось опубликовать просьбу.');
-    return rowToRequest(data as HelpRequestRow);
+    saveAll([newRequest, ...all]);
+    return newRequest;
   }
 
   public async respondToRequest(requestId: string, helperId: string): Promise<HelpRequest> {
-    const { data: current, error: fetchError } = await supabase
-      .from('help_requests')
-      .select()
-      .eq('id', requestId)
-      .maybeSingle();
-
-    if (fetchError) throw new Error(fetchError.message);
-    const row = current as HelpRequestRow | null;
-    if (!row) throw new Error('Просьба о помощи не найдена.');
-    if (row.status !== 'OPEN') {
+    const all = loadAll();
+    const request = all.find((r) => r.id === requestId);
+    if (!request) throw new Error('Просьба о помощи не найдена.');
+    if (request.status !== 'OPEN') {
       throw new Error('На эту просьбу уже откликнулся другой участник или она закрыта.');
     }
-    if (row.author_id === helperId) {
+    if (request.authorId === helperId) {
       throw new Error('Нельзя откликнуться на собственную просьбу.');
     }
 
     this.dobroEngine.registerParticipant(helperId);
 
-    const { data, error } = await supabase
-      .from('help_requests')
-      .update({ status: 'IN_PROGRESS', helper_id: helperId })
-      .eq('id', requestId)
-      .eq('status', 'OPEN')
-      .select()
-      .maybeSingle();
-
-    if (error) throw new Error(error.message);
-    if (!data) throw new Error('На эту просьбу уже откликнулся другой участник или она закрыта.');
-    return rowToRequest(data as HelpRequestRow);
+    const updated: HelpRequest = { ...request, status: 'IN_PROGRESS', helperId };
+    saveAll(all.map((r) => (r.id === requestId ? updated : r)));
+    return updated;
   }
 
   public async confirmHelpFulfilled(
     requestId: string,
     authorId: string
   ): Promise<{ request: HelpRequest; dobroMessage: string; equalShare: number }> {
-    const { data: current, error: fetchError } = await supabase
-      .from('help_requests')
-      .select()
-      .eq('id', requestId)
-      .maybeSingle();
-
-    if (fetchError) throw new Error(fetchError.message);
-    const row = current as HelpRequestRow | null;
-    if (!row) throw new Error('Просьба не найдена.');
-    if (row.author_id !== authorId) {
+    const all = loadAll();
+    const request = all.find((r) => r.id === requestId);
+    if (!request) throw new Error('Просьба не найдена.');
+    if (request.authorId !== authorId) {
       throw new Error('Подтвердить выполнение помощи может только тот, кто о ней просил.');
     }
-    if (row.status !== 'IN_PROGRESS' || !row.helper_id) {
+    if (request.status !== 'IN_PROGRESS' || !request.helperId) {
       throw new Error('Невозможно закрыть просьбу: помощь ещё не принята в работу.');
     }
 
-    const result = this.dobroEngine.recordActOfKindness(row.helper_id, row.author_id);
+    const result = this.dobroEngine.recordActOfKindness(request.helperId, request.authorId);
 
-    const { data, error } = await supabase
-      .from('help_requests')
-      .update({ status: 'FULFILLED' })
-      .eq('id', requestId)
-      .select()
-      .maybeSingle();
-
-    if (error) throw new Error(error.message);
-    if (!data) throw new Error('Не удалось закрыть просьбу.');
+    const fulfilled: HelpRequest = { ...request, status: 'FULFILLED' };
+    saveAll(all.map((r) => (r.id === requestId ? fulfilled : r)));
     return {
-      request: rowToRequest(data as HelpRequestRow),
+      request: fulfilled,
       dobroMessage: result.status,
       equalShare: EQUAL_DOBRO_MEASURE,
     };
   }
 
   public async listOpenRequests(): Promise<readonly HelpRequest[]> {
-    const { data, error } = await supabase
-      .from('help_requests')
-      .select()
-      .neq('status', 'FULFILLED')
-      .order('created_at', { ascending: false });
-
-    if (error) throw new Error(error.message);
-    return ((data ?? []) as HelpRequestRow[]).map(rowToRequest);
+    return loadAll()
+      .filter((r) => r.status !== 'FULFILLED')
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   }
 
   public async listFulfilledByAuthor(authorId: string): Promise<readonly HelpRequest[]> {
-    const { data, error } = await supabase
-      .from('help_requests')
-      .select()
-      .eq('author_id', authorId)
-      .eq('status', 'FULFILLED');
-
-    if (error) throw new Error(error.message);
-    return ((data ?? []) as HelpRequestRow[]).map(rowToRequest);
+    return loadAll().filter((r) => r.authorId === authorId && r.status === 'FULFILLED');
   }
 }
